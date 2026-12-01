@@ -39,6 +39,16 @@ export interface PayrollSettings {
   /** State code → slabs. Seeded as examples: verify against the current state notification. */
   ptSlabs: Record<string, PtSlab[]>;
   defaultPtState: string | null;
+  /**
+   * Per-day rate divisor. CALENDAR: gross ÷ days in period, weekly offs and holidays paid.
+   * WORKING: gross ÷ the employee's scheduled working days (shift + holiday calendar).
+   */
+  payDaysBasis: 'CALENDAR' | 'WORKING';
+  /** ESI on every earning (OT, incentives…) or only on the earned salary structure. */
+  esiBase: 'ALL_EARNINGS' | 'STRUCTURE';
+  esiRounding: 'CEIL' | 'ROUND';
+  /** Whole rupees: structure, earned salary, OT and ESI each rounded to the nearest rupee. */
+  roundToRupee: boolean;
 }
 
 export const DEFAULT_PAYROLL: PayrollSettings = {
@@ -68,6 +78,10 @@ export const DEFAULT_PAYROLL: PayrollSettings = {
     ],
   },
   defaultPtState: null,
+  payDaysBasis: 'CALENDAR',
+  esiBase: 'ALL_EARNINGS',
+  esiRounding: 'CEIL',
+  roundToRupee: false,
 };
 
 export function payrollSettingsOf(settings: unknown): PayrollSettings {
@@ -148,7 +162,13 @@ export interface PayableDays {
   lopDays: number;
   paidDays: number;
   overtimeHours: number;
+  /** Exact, for OT pay (overtimeHours is rounded for display). Absent on runs stored before it existed. */
+  overtimeMinutes?: number;
   pendingDays: number;
+  /** What paidDays counts and basisDays divides by. Absent on older runs = CALENDAR. */
+  basis?: 'CALENDAR' | 'WORKING';
+  /** The per-day divisor: days in period, or scheduled working days in the whole period. */
+  basisDays?: number;
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -158,11 +178,18 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
  * leave. A half-leave day whose other half was absent (ABSENT with
  * leavePortion 0.5, "A/½L") counts as half an absence. Days outside the
  * employment window are simply not employed days.
+ *
+ * With `workingDates` (the employee's scheduled working days across the whole
+ * period) paid days count working days only: paid = working days employed − LOP,
+ * divided by all working days in the period. Empty or absent → calendar basis.
  */
-export function payableDays(days: DayInput[], period: Period, joinedOn: Ymd, exitOn: Ymd | null, unpaidLeaveTypeIds: Set<string>): PayableDays {
+export function payableDays(days: DayInput[], period: Period, joinedOn: Ymd, exitOn: Ymd | null, unpaidLeaveTypeIds: Set<string>, workingDates?: Set<Ymd>): PayableDays {
   const from = joinedOn > period.start ? joinedOn : period.start;
   const to = exitOn && exitOn < period.end ? exitOn : period.end;
   const employedDays = from > to ? 0 : diffDays(from, to) + 1;
+  const working = [...(workingDates ?? [])].filter((d) => d >= period.start && d <= period.end);
+  const basis = working.length ? 'WORKING' : 'CALENDAR';
+  const employedBasis = basis === 'WORKING' ? working.filter((d) => d >= from && d <= to).length : employedDays;
   const inWindow = days.filter((d) => d.workDate >= from && d.workDate <= to);
   const policy = (inWindow[inWindow.length - 1]?.policy ?? {}) as Record<string, unknown>;
 
@@ -172,7 +199,8 @@ export function payableDays(days: DayInput[], period: Period, joinedOn: Ymd, exi
   const lateCount = lateDays(inWindow, policy);
   const lateDeduction = lateDeductionDays(lateCount, policy);
   const unpaidLeave = inWindow.reduce((s, d) => s + (d.leaveTypeId && unpaidLeaveTypeIds.has(d.leaveTypeId) ? d.leavePortion : 0), 0);
-  const lopDays = Math.min(employedDays, r2(absenceDeduction + lateDeduction + unpaidLeave));
+  const lopDays = Math.min(employedBasis, r2(absenceDeduction + lateDeduction + unpaidLeave));
+  const overtimeMinutes = inWindow.reduce((s, d) => s + d.overtimeMinutes, 0);
   return {
     periodDays: periodDays(period),
     employedDays,
@@ -183,9 +211,12 @@ export function payableDays(days: DayInput[], period: Period, joinedOn: Ymd, exi
     lateDeduction,
     unpaidLeave: r2(unpaidLeave),
     lopDays,
-    paidDays: r2(Math.max(0, employedDays - lopDays)),
-    overtimeHours: r2(inWindow.reduce((s, d) => s + d.overtimeMinutes, 0) / 60),
+    paidDays: r2(Math.max(0, employedBasis - lopDays)),
+    overtimeHours: r2(overtimeMinutes / 60),
+    overtimeMinutes,
     pendingDays: inWindow.filter((d) => !d.finalized).length,
+    basis,
+    basisDays: basis === 'WORKING' ? working.length : periodDays(period),
   };
 }
 
@@ -251,19 +282,21 @@ export interface PayslipResult {
 const pct = (base: number, p: number) => Math.round((base * p) / 100);
 /** ESIC rounds contributions up to the next rupee. */
 const ceilRupee = (paise: number) => Math.ceil(paise / 100) * 100;
+const roundRupee = (paise: number) => Math.round(paise / 100) * 100;
 const ADJUSTMENT_NAMES: Record<string, string> = { BONUS: 'Bonus', INCENTIVE: 'Incentive', ARREARS: 'Arrears', ADVANCE: 'Advance recovery', OTHER: 'Other' };
 
 /** The structure's monthly (unprorated) amounts: fixed and % first, then % of Basic, then the balancing allowance. */
-export function structureAmounts(s: SalaryInput): { amounts: Map<string, number>; warnings: string[] } {
+export function structureAmounts(s: SalaryInput, toRupee = false): { amounts: Map<string, number>; warnings: string[] } {
   const amounts = new Map<string, number>();
   const warnings: string[] = [];
+  const money = toRupee ? roundRupee : Math.round;
   const order = (c: Component) => (c.calc === 'BALANCE' ? 2 : c.calc === 'PCT_BASIC' ? 1 : 0);
   for (const c of [...s.components].sort((a, b) => order(a) - order(b))) {
     let v: number;
-    if (s.overrides[c.code] !== undefined) v = Math.round(s.overrides[c.code]);
-    else if (c.calc === 'FIXED') v = Math.round(c.value * 100);
-    else if (c.calc === 'PCT_GROSS') v = pct(s.monthlyGross, c.value);
-    else if (c.calc === 'PCT_BASIC') v = pct(amounts.get('BASIC') ?? 0, c.value);
+    if (s.overrides[c.code] !== undefined) v = money(s.overrides[c.code]);
+    else if (c.calc === 'FIXED') v = money(c.value * 100);
+    else if (c.calc === 'PCT_GROSS') v = money((s.monthlyGross * c.value) / 100);
+    else if (c.calc === 'PCT_BASIC') v = money(((amounts.get('BASIC') ?? 0) * c.value) / 100);
     else {
       const others = [...amounts.entries()].filter(([code]) => s.components.find((x) => x.code === code)?.kind === 'EARNING').reduce((t, [, a]) => t + a, 0);
       v = s.monthlyGross - others;
@@ -279,22 +312,39 @@ export function structureAmounts(s: SalaryInput): { amounts: Map<string, number>
 
 export function computePayslip(input: PayslipInput): PayslipResult {
   const { days, salary, settings } = input;
-  const { amounts, warnings } = structureAmounts(salary);
-  const factor = days.periodDays ? days.paidDays / days.periodDays : 0;
+  const { amounts, warnings } = structureAmounts(salary, settings.roundToRupee);
+  const money = settings.roundToRupee ? roundRupee : Math.round;
+  const basisDays = days.basisDays ?? days.periodDays;
+  const factor = basisDays ? days.paidDays / basisDays : 0;
   const lines: Line[] = [];
 
-  for (const c of salary.components) {
+  const earnedBy = new Map(salary.components.map((c) => {
     const full = amounts.get(c.code) ?? 0;
-    const amount = c.prorate ? Math.round(full * factor) : full;
-    if (amount) lines.push({ code: c.code, name: c.name, kind: c.kind, amount, full });
+    return [c.code, c.prorate ? money(full * factor) : full];
+  }));
+  if (settings.roundToRupee) {
+    // Earned salary = round(full × factor) as one figure, like a sheet's "earned gross";
+    // the per-component rounding residue goes to the balancing (else last prorated) earning.
+    const prorated = salary.components.filter((c) => c.prorate && c.kind === 'EARNING');
+    const target = roundRupee(prorated.reduce((s, c) => s + (amounts.get(c.code) ?? 0) * factor, 0));
+    const residue = target - prorated.reduce((s, c) => s + earnedBy.get(c.code)!, 0);
+    const sink = prorated.find((c) => c.calc === 'BALANCE') ?? prorated[prorated.length - 1];
+    if (residue && sink) earnedBy.set(sink.code, earnedBy.get(sink.code)! + residue);
+  }
+  for (const c of salary.components) {
+    const amount = earnedBy.get(c.code)!;
+    if (amount) lines.push({ code: c.code, name: c.name, kind: c.kind, amount, full: amounts.get(c.code) ?? 0 });
   }
   const earned = (code: string) => lines.find((l) => l.code === code && l.kind === 'EARNING')?.amount ?? 0;
+  const structureEarned = lines.filter((l) => l.kind === 'EARNING').reduce((s, l) => s + l.amount, 0);
 
-  // Overtime: hours × hourly rate × multiplier.
-  if (settings.otEnabled && days.overtimeHours > 0) {
+  // Overtime: hours × hourly rate × multiplier; the hourly rate uses the same per-day divisor as LOP.
+  if (settings.otEnabled && days.overtimeHours > 0 && basisDays) {
     const base = settings.otBase === 'BASIC' ? (amounts.get('BASIC') ?? 0) + (amounts.get('DA') ?? 0) : salary.monthlyGross;
-    const hourly = base / days.periodDays / settings.standardHoursPerDay;
-    const ot = Math.round(days.overtimeHours * hourly * settings.otMultiplier);
+    const hourly = base / basisDays / settings.standardHoursPerDay;
+    // Whole-rupee mode uses exact minutes; the default keeps the 2-dp hours it always used, so existing orgs' figures don't move.
+    const hours = settings.roundToRupee && days.overtimeMinutes !== undefined ? days.overtimeMinutes / 60 : days.overtimeHours;
+    const ot = money(hours * hourly * settings.otMultiplier);
     if (ot) lines.push({ code: 'OT', name: `Overtime (${days.overtimeHours} h × ${settings.otMultiplier})`, kind: 'EARNING', amount: ot });
   }
   for (const a of input.adjustments) {
@@ -313,9 +363,11 @@ export function computePayslip(input: PayslipInput): PayslipResult {
     }
   }
   // ESI: eligibility on the full monthly gross, contribution on what was earned.
-  if (salary.esi && salary.monthlyGross <= settings.esiThreshold * 100 && gross > 0) {
-    lines.push({ code: 'ESI', name: 'ESI', kind: 'DEDUCTION', amount: ceilRupee((gross * settings.esiEmployeeRate) / 100) });
-    lines.push({ code: 'EMPLOYER_ESI', name: 'Employer ESI', kind: 'EMPLOYER', amount: ceilRupee((gross * settings.esiEmployerRate) / 100) });
+  const esiWage = settings.esiBase === 'STRUCTURE' ? structureEarned : gross;
+  const esiRound = settings.esiRounding === 'ROUND' ? roundRupee : ceilRupee;
+  if (salary.esi && salary.monthlyGross <= settings.esiThreshold * 100 && esiWage > 0) {
+    lines.push({ code: 'ESI', name: 'ESI', kind: 'DEDUCTION', amount: esiRound((esiWage * settings.esiEmployeeRate) / 100) });
+    lines.push({ code: 'EMPLOYER_ESI', name: 'Employer ESI', kind: 'EMPLOYER', amount: esiRound((esiWage * settings.esiEmployerRate) / 100) });
   }
   // Professional tax by state slab on earned gross.
   if (salary.pt) {

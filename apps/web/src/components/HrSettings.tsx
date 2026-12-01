@@ -19,6 +19,7 @@ interface PayrollSettings {
   otEnabled: boolean; otMultiplier: number; otBase: 'GROSS' | 'BASIC'; standardHoursPerDay: number;
   pfRate: number; pfWageCap: number; esiEmployeeRate: number; esiEmployerRate: number; esiThreshold: number;
   ptSlabs: Record<string, PtSlab[]>; defaultPtState: string | null;
+  payDaysBasis: 'CALENDAR' | 'WORKING'; esiBase: 'ALL_EARNINGS' | 'STRUCTURE'; esiRounding: 'CEIL' | 'ROUND'; roundToRupee: boolean;
 }
 
 /** States and UTs that levy professional tax (state code = what salaries store as their PT state). */
@@ -233,6 +234,14 @@ export function PayrollSettingsSection() {
             {num('payDay', 'Salary credited on day', 'Printed on payslips')}
           </div>
           <Callout tone="info" title={`Each payroll month covers ${cycle}.`}>Changing this makes the next run a one-off shorter or longer transition period, so no days are skipped or paid twice.</Callout>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Pick label="Per-day pay is gross divided by" value={f.payDaysBasis} onChange={(v) => set('payDaysBasis')(v as PayrollSettings['payDaysBasis'])}
+              options={[
+                { value: 'CALENDAR', label: 'Days in the period', description: 'Weekly offs and holidays are paid days' },
+                { value: 'WORKING', label: "Employee's working days", description: 'From their shift, weekly offs and holiday calendar; also the overtime hourly rate' },
+              ]} />
+            <Switch label="Whole rupees" description="Round the structure, earned salary, overtime and ESI to the nearest rupee" checked={f.roundToRupee} onChange={set('roundToRupee')} />
+          </div>
         </div>
       </Card>
       <Card>
@@ -270,6 +279,10 @@ export function PayrollSettingsSection() {
             {num('esiEmployeeRate', 'ESI employee (%)', undefined, '0.01')}
             {num('esiEmployerRate', 'ESI employer (%)', undefined, '0.01')}
             {num('esiThreshold', 'ESI gross threshold (₹)', 'ESI applies while monthly gross is at most this')}
+            <Pick label="ESI is charged on" value={f.esiBase} onChange={(v) => set('esiBase')(v as PayrollSettings['esiBase'])}
+              options={[{ value: 'ALL_EARNINGS', label: 'All earnings', description: 'Including overtime, incentives and bonuses' }, { value: 'STRUCTURE', label: 'Earned salary only', description: 'Salary structure after LOP; not overtime or adjustments' }]} />
+            <Pick label="ESI rounding" value={f.esiRounding} onChange={(v) => set('esiRounding')(v as PayrollSettings['esiRounding'])}
+              options={[{ value: 'CEIL', label: 'Up to the next rupee' }, { value: 'ROUND', label: 'To the nearest rupee' }]} />
           </div>
         </div>
       </Card>

@@ -131,7 +131,7 @@ export class RosterService {
   }
 
   /** Per-employee roster inputs for [from−2, to+2]. */
-  async employeeRosters(tr: TenantRoster, employees: Employee[], from: Ymd, to: Ymd): Promise<Map<string, RosterData>> {
+  async employeeRosters(tr: TenantRoster, employees: Array<Pick<Employee, 'id' | 'siteId'>>, from: Ymd, to: Ymd): Promise<Map<string, RosterData>> {
     const ids = employees.map((e) => e.id);
     const [schedules, overrides] = await this.prisma.$transaction((tx) => Promise.all([
       tx.employeeSchedule.findMany({

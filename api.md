@@ -1482,9 +1482,12 @@ GET /v1/payroll/settings ; PUT /v1/payroll/settings
 | `lockOn` | `APPROVED` | `APPROVED` · `PAID` · `MANUAL` |
 | `lockMode` | `BLOCK` | `BLOCK`: a locked period refuses attendance changes. `SNAPSHOT_ONLY`: changes allowed, shown as drift |
 | `lockGraceDays` | 0 | Days after the period end before an automatic lock applies |
-| `otEnabled`, `otMultiplier`, `otBase`, `standardHoursPerDay` | true, 2, `GROSS`, 8 | OT pay = hours × (base ÷ days in period ÷ hours/day) × multiplier |
+| `payDaysBasis` | `CALENDAR` | Per-day divisor. `CALENDAR`: earned = gross × paid days ÷ days in period (weekly offs and holidays paid). `WORKING`: earned = gross × (working days employed − LOP) ÷ the employee's scheduled working days in the whole period (shift, weekly offs, holiday calendar); an employee with no schedule falls back to `CALENDAR` with a run warning. Payslip `attendance.basis` / `basisDays` record what was used |
+| `otEnabled`, `otMultiplier`, `otBase`, `standardHoursPerDay` | true, 2, `GROSS`, 8 | OT pay = hours × (base ÷ per-day divisor ÷ hours/day) × multiplier. Work on a weekly off or holiday is all overtime |
 | `pfRate`, `pfWageCap` | 12, 15000 | PF employee and employer on min(earned Basic + DA, cap) |
-| `esiEmployeeRate`, `esiEmployerRate`, `esiThreshold` | 0.75, 3.25, 21000 | ESI when the full monthly gross ≤ threshold; on earned gross; rounded up to the rupee |
+| `esiEmployeeRate`, `esiEmployerRate`, `esiThreshold` | 0.75, 3.25, 21000 | ESI when the full monthly gross ≤ threshold, on earned pay |
+| `esiBase`, `esiRounding` | `ALL_EARNINGS`, `CEIL` | ESI wage: `ALL_EARNINGS` (incl. OT, bonus, incentive) or `STRUCTURE` (earned salary structure only). Rounding: `CEIL` up to the rupee, `ROUND` nearest |
+| `roundToRupee` | false | Whole rupees: structure amounts, earned salary (one rounded figure, residue on the balancing component), OT (from exact minutes) and ESI |
 | `ptSlabs`, `defaultPtState` | KA, MH examples | `{ "KA": [{ "min": 0, "amount": 0 }, { "min": 25000, "amount": 200, "febAmount": 300 }] }`. Verify against the current state notification |
 
 **Gapless periods:** the next run starts the day after the previous run's `periodEnd`. Changing `cycleStartDay` therefore makes one transition period (flagged in the run's warnings), never a gap or an overlap. Each run freezes its `periodStart` and `periodEnd`.

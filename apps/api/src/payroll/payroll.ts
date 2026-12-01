@@ -27,7 +27,9 @@ import { actorOf, AuthUser, CurrentUser, isHrOrAdmin, Roles } from '../auth/auth
 import { ScopeService } from '../auth/scope.service';
 import { AppError } from '../common/errors';
 import { BATCH_TIMEOUT_MS, PrismaService } from '../common/prisma.service';
-import { dbDate, formatLocal, localYmd, ymdOf, Ymd } from '../common/time';
+import { addDays, dbDate, formatLocal, localYmd, ymdOf, Ymd } from '../common/time';
+import { RosterService } from '../attendance/roster.service';
+import { resolveDay } from '../attendance/engine/schedule';
 import { IsMonth, IsYmd } from '../common/validators';
 import { brandOf, renderBranded, rupees, rupeesInWords } from '../hr/pdf-docs';
 import { NotificationsService } from '../notifications/notifications';
@@ -73,6 +75,10 @@ export class PayrollSettingsDto {
   /** { "KA": [{ min, amount, febAmount? }] } — replaces the whole table. */
   @IsOptional() @IsObject() ptSlabs?: Record<string, PtSlabDto[]>;
   @IsOptional() @IsString() @MaxLength(10) defaultPtState?: string | null;
+  @IsOptional() @IsIn(['CALENDAR', 'WORKING']) payDaysBasis?: PayrollSettings['payDaysBasis'];
+  @IsOptional() @IsIn(['ALL_EARNINGS', 'STRUCTURE']) esiBase?: PayrollSettings['esiBase'];
+  @IsOptional() @IsIn(['CEIL', 'ROUND']) esiRounding?: PayrollSettings['esiRounding'];
+  @IsOptional() @IsBoolean() roundToRupee?: boolean;
 }
 
 class ComponentDto implements Component {
@@ -156,7 +162,32 @@ export class PayrollService {
     private readonly scope: ScopeService,
     private readonly audit: AuditableActionService,
     private readonly notifications: NotificationsService,
+    private readonly roster: RosterService,
   ) {}
+
+  /**
+   * Each employee's scheduled working days (shift + weekly offs + holiday calendar) across the
+   * whole period, for the WORKING pay-day basis. Days before joining / after exit resolve with
+   * the nearest schedule stretched over them, so a mid-period joiner still divides by the
+   * period's full working days.
+   */
+  private async workingDates(tenantId: string, start: Ymd, end: Ymd, employees: Array<{ id: string; siteId: string }>) {
+    const tr = await this.roster.tenantRoster(tenantId, start, end);
+    const rosters = await this.roster.employeeRosters(tr, employees, start, end);
+    const out = new Map<string, Set<Ymd>>();
+    for (const e of employees) {
+      const r = rosters.get(e.id)!;
+      const schedules = [...r.schedules].sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+      if (schedules.length) {
+        schedules[0] = { ...schedules[0], effectiveFrom: '0000-01-01' };
+        schedules[schedules.length - 1] = { ...schedules[schedules.length - 1], effectiveTo: null };
+      }
+      const set = new Set<Ymd>();
+      for (let d = start; d <= end; d = addDays(d, 1)) if (resolveDay({ ...r, schedules }, d).dayType === 'WORKING') set.add(d);
+      out.set(e.id, set);
+    }
+    return out;
+  }
 
   private async tenant(tenantId: string) {
     return this.prisma.tenant.findUniqueOrThrow({ where: { id: tenantId } });
@@ -456,7 +487,8 @@ export class PayrollService {
     });
     const ids = employees.map((e) => e.id);
     const { byEmployee, unpaid } = await this.attendance(user.tenantId, start, end, ids);
-    const pending = [...byEmployee.values()].reduce((s, list) => s + list.filter((d) => !d.finalized).length, 0);
+    const working = settings.payDaysBasis === 'WORKING' ? await this.workingDates(user.tenantId, start, end, employees) : null;
+    const pending =[...byEmployee.values()].reduce((s, list) => s + list.filter((d) => !d.finalized).length, 0);
     if (pending && !dto.force) throw new AppError(409, 'ATTENDANCE_NOT_FINAL', `${pending} attendance days in the period are not finalised yet; wait for them or force the run`, { pending });
 
     const [adjustments, loans, claims] = await this.prisma.$transaction((tx) => Promise.all([
@@ -473,7 +505,8 @@ export class PayrollService {
 
     const slips = employees.map((e) => {
       const salary = e.salaries[0];
-      const days = payableDays(byEmployee.get(e.id) ?? [], { start, end }, ymdOf(e.joinedOn), e.exitOn ? ymdOf(e.exitOn) : null, unpaid);
+      const days = payableDays(byEmployee.get(e.id) ?? [], { start, end }, ymdOf(e.joinedOn), e.exitOn ? ymdOf(e.exitOn) : null, unpaid, working?.get(e.id));
+      if (working && days.basis !== 'WORKING') warnings.push(`${e.employeeCode}: no shift schedule in the period, paid on calendar days`);
       const result = computePayslip({
         month: dto.month,
         days,
@@ -547,7 +580,7 @@ export class PayrollService {
       tx.payslip.findMany({
         where: { runId: id, tenantId: user.tenantId },
         // joinedOn/exitOn feed the drift check only; stripped from the response below.
-        include: { employee: { select: { employeeCode: true, fullName: true, designation: true, department: { select: { name: true } }, joinedOn: true, exitOn: true } } },
+        include: { employee: { select: { employeeCode: true, fullName: true, designation: true, department: { select: { name: true } }, joinedOn: true, exitOn: true, siteId: true } } },
         orderBy: { employee: { employeeCode: 'asc' } },
       }),
     ]));
@@ -555,12 +588,15 @@ export class PayrollService {
     let drift: Array<{ employeeId: string; employeeCode: string; paidDaysThen: number; paidDaysNow: number; otHoursThen: number; otHoursNow: number }> = [];
     if (r.status !== 'DRAFT') {
       const [start, end] = [ymdOf(r.periodStart), ymdOf(r.periodEnd)];
-      const employees = slips.map((s) => ({ id: s.employeeId, joinedOn: s.employee.joinedOn, exitOn: s.employee.exitOn }));
+      const employees = slips.map((s) => ({ id: s.employeeId, siteId: s.employee.siteId, joinedOn: s.employee.joinedOn, exitOn: s.employee.exitOn }));
       const { byEmployee, unpaid } = await this.attendance(user.tenantId, start, end, employees.map((e) => e.id));
+      // Recount on the basis each slip was paid on, so switching the setting later isn't drift.
+      const working = slips.some((s) => (s.attendance as unknown as PayableDays).basis === 'WORKING')
+        ? await this.workingDates(user.tenantId, start, end, employees) : null;
       drift = employees.flatMap((e) => {
-        const now = payableDays(byEmployee.get(e.id) ?? [], { start, end }, ymdOf(e.joinedOn), e.exitOn ? ymdOf(e.exitOn) : null, unpaid);
         const slip = slips.find((s) => s.employeeId === e.id)!;
         const then = slip.attendance as unknown as PayableDays;
+        const now = payableDays(byEmployee.get(e.id) ?? [], { start, end }, ymdOf(e.joinedOn), e.exitOn ? ymdOf(e.exitOn) : null, unpaid, then.basis === 'WORKING' ? working?.get(e.id) : undefined);
         return now.paidDays !== then.paidDays || now.overtimeHours !== then.overtimeHours
           ? [{ employeeId: e.id, employeeCode: slip.employee.employeeCode, paidDaysThen: then.paidDays, paidDaysNow: now.paidDays, otHoursThen: then.overtimeHours, otHoursNow: now.overtimeHours }]
           : [];
@@ -568,7 +604,7 @@ export class PayrollService {
     }
     return {
       ...this.presentRun(r, payrollSettingsOf(t.settings), this.today(t)),
-      payslips: slips.map(({ employee: { joinedOn: _j, exitOn: _x, ...employee }, ...s }) => ({
+      payslips: slips.map(({ employee: { joinedOn: _j, exitOn: _x, siteId: _s, ...employee }, ...s }) => ({
         id: s.id,
         employeeId: s.employeeId,
         employee: { ...employee, department: employee.department?.name ?? null },
@@ -922,7 +958,9 @@ export class PayrollService {
             [...kv('Date of joining', fmtDay(e.joinedOn)), ...kv('PAN', e.pan ?? '—')],
             [...kv('UAN', e.uan ?? '—'), ...kv('ESIC', e.esicNumber ?? '—')],
             [...kv('Bank account', `${e.bankName ?? ''} ${mask(e.bankAccountNumber)}`.trim()), ...kv('Payment mode', s.paymentMode)],
-            [...kv('Days in period', String(a.periodDays)), ...kv('Paid days', String(a.paidDays))],
+            a.basis === 'WORKING'
+              ? [...kv('Working days', String(a.basisDays)), ...kv('Paid days', String(a.paidDays))]
+              : [...kv('Days in period', String(a.periodDays)), ...kv('Paid days', String(a.paidDays))],
             [...kv('Loss of pay days', String(a.lopDays)), ...kv('Overtime hours', String(a.overtimeHours))],
           ],
         },

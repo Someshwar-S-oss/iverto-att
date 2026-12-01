@@ -214,6 +214,24 @@ try {
   r = await call(admin, 'POST', '/payroll/runs', { month: '2026-11', force: true });
   ok(r.status === 201 && r.body.periodStart === '2026-11-01' && r.body.periodEnd === '2026-11-25' && r.body.warnings.some((w) => /Transition/.test(w)), 'transition period 1–25 Nov, no gap', { s: r.body.periodStart, e: r.body.periodEnd, w: r.body.warnings });
   await call(admin, 'DELETE', `/payroll/runs/${r.body.id}`);
+
+  console.log('7b. Working-day basis (divisor from each employee\'s shift + holiday calendar)');
+  r = await call(admin, 'PUT', '/payroll/settings', { payDaysBasis: 'WORKING', esiBase: 'STRUCTURE', esiRounding: 'ROUND', roundToRupee: true });
+  ok(r.status === 200 && r.body.payDaysBasis === 'WORKING' && r.body.roundToRupee === true && r.body.esiBase === 'STRUCTURE', 'settings saved', r.body);
+  r = await call(admin, 'PUT', '/payroll/settings', { payDaysBasis: 'BOGUS' });
+  ok(r.status === 400, 'an unknown basis is rejected', r.body);
+  r = await call(admin, 'POST', '/payroll/runs', { month: '2026-11', force: true });
+  {
+    const novWorking = Array.from({ length: 25 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`).filter((d) => new Date(`${d}T00:00:00Z`).getUTCDay() !== 0).length;
+    const W = r.body.payslips?.find((s) => s.employee.employeeCode === 'E1');
+    ok(r.status === 201 && W?.attendance.basis === 'WORKING' && W.attendance.basisDays === novWorking && W.attendance.periodDays === 25, `Ravi: divisor = ${novWorking} working days in 1–25 Nov (Sundays off), not 25 calendar days`, W?.attendance);
+    ok(W?.lines.every((l) => l.amount % 100 === 0), 'whole-rupee lines', W?.lines);
+    ok(!r.body.warnings.some((w) => /no shift schedule/.test(w)), 'everyone had a schedule', r.body.warnings);
+    await call(admin, 'DELETE', `/payroll/runs/${r.body.id}`);
+  }
+  r = await call(admin, 'GET', `/payroll/runs/${run.id}`);
+  ok(r.status === 200 && r.body.drift.length === 0, 'the paid calendar-basis October run shows no drift after switching basis', r.body.drift);
+  await call(admin, 'PUT', '/payroll/settings', { payDaysBasis: 'CALENDAR', esiBase: 'ALL_EARNINGS', esiRounding: 'CEIL', roundToRupee: false });
   await call(admin, 'PUT', '/payroll/settings', { cycleStartDay: 1 });
 
   console.log('8. HR: profile change, documents, letters, assets, announcements, offboarding');

@@ -20,7 +20,7 @@ interface Run {
 interface Line { code: string; name: string; kind: 'EARNING' | 'REIMBURSEMENT' | 'DEDUCTION' | 'EMPLOYER'; amount: number; full?: number }
 interface Slip {
   id: string; employeeId: string; employee: { employeeCode: string; fullName: string; designation: string | null; department: string | null };
-  attendance: { periodDays: number; employedDays: number; paidDays: number; lopDays: number; absenceDeduction: number; lateDeduction: number; unpaidLeave: number; overtimeHours: number; pendingDays: number };
+  attendance: { periodDays: number; basis?: 'CALENDAR' | 'WORKING'; basisDays?: number; employedDays: number; paidDays: number; lopDays: number; absenceDeduction: number; lateDeduction: number; unpaidLeave: number; overtimeHours: number; pendingDays: number };
   lines: Line[]; gross: number; deductions: number; net: number; employerContrib: number; paymentMode: string;
 }
 interface RunDetail extends Run { payslips: Slip[]; drift: { employeeId: string; employeeCode: string; paidDaysThen: number; paidDaysNow: number; otHoursThen: number; otHoursNow: number }[] }
@@ -173,7 +173,7 @@ export function PayrollRun() {
         <DataTable rows={shown} getRowKey={(s) => s.id} onRowClick={setSlip} empty={<EmptyState title="No payslips in this run" />}
           columns={[
             { key: 'e', header: 'Employee', render: (s) => <div><div className="font-semibold text-fg">{s.employee.fullName}</div><div className="font-mono text-xs text-fg-subtle">{s.employee.employeeCode}{s.employee.department ? ` · ${s.employee.department}` : ''}</div></div> },
-            { key: 'd', header: 'Paid days', align: 'right', render: (s) => <span>{s.attendance.paidDays}<span className="text-fg-subtle"> / {s.attendance.periodDays}</span></span> },
+            { key: 'd', header: 'Paid days', align: 'right', render: (s) => <span>{s.attendance.paidDays}<span className="text-fg-subtle"> / {s.attendance.basisDays ?? s.attendance.periodDays}</span></span> },
             { key: 'l', header: 'LOP', align: 'right', render: (s) => (s.attendance.lopDays ? <span className="text-danger-fg">{s.attendance.lopDays}</span> : '—') },
             { key: 'o', header: 'OT h', align: 'right', render: (s) => s.attendance.overtimeHours || '—' },
             { key: 'g', header: 'Gross', align: 'right', render: (s) => inrPaise(s.gross) },
@@ -209,7 +209,8 @@ function PayslipModal({ slip, month, onClose }: { slip: Slip; month: string; onC
       footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button leftIcon={<Download size={16} />} onClick={() => downloadFile(`/payroll/payslips/${slip.id}/pdf`)}>Payslip PDF</Button></>}>
       <div className="space-y-5 p-5 sm:p-6">
         <DescriptionList columns={3} items={[
-          { term: 'Days in period', value: String(a.periodDays) }, { term: 'Employed days', value: String(a.employedDays) }, { term: 'Paid days', value: String(a.paidDays) },
+          a.basis === 'WORKING' ? { term: 'Working days', value: String(a.basisDays) } : { term: 'Days in period', value: String(a.periodDays) },
+          { term: 'Employed days', value: String(a.employedDays) }, { term: 'Paid days', value: String(a.paidDays) },
           { term: 'Absence deduction', value: a.absenceDeduction ? `${a.absenceDeduction} d` : null }, { term: 'Late penalty', value: a.lateDeduction ? `${a.lateDeduction} d` : null },
           { term: 'Unpaid leave', value: a.unpaidLeave ? `${a.unpaidLeave} d` : null }, { term: 'Overtime', value: a.overtimeHours ? `${a.overtimeHours} h` : null },
         ]} />

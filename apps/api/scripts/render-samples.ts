@@ -49,7 +49,7 @@ async function main() {
     },
   };
   const prisma = { payslip: { findFirst: async () => slip }, tenant: { findUniqueOrThrow: async () => tenant } };
-  const svc = new PayrollService(prisma as never, {} as never, {} as never, {} as never);
+  const svc = new PayrollService(prisma as never, {} as never, {} as never, {} as never, {} as never);
   const file = await svc.payslipPdf({ tenantId: 't', employeeId: 'e', role: 'HR' } as never, 's').catch(async () => {
     // HR path asserts scope; the employee path needs only the run to be PAID.
     return svc.payslipPdf({ tenantId: 't', employeeId: 'e', role: 'EMPLOYEE' } as never, 's');

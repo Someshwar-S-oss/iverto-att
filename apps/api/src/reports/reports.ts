@@ -53,6 +53,7 @@ export class FiltersDto implements ReportFilters {
   @IsOptional() @IsArray() @ArrayMaxSize(500) @IsString({ each: true }) departmentIds?: string[];
   @IsOptional() @IsArray() @ArrayMaxSize(500) @IsString({ each: true }) projectIds?: string[];
   @IsOptional() @IsArray() @ArrayMaxSize(5000) @IsString({ each: true }) employeeIds?: string[];
+  @IsOptional() @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) tags?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) statuses?: string[];
   @IsOptional() @IsIn(['none', 'department', 'project', 'site']) groupBy?: ReportFilters['groupBy'];
 }
@@ -310,6 +311,7 @@ export class ReportsService {
       ...(await names('department', f.departmentIds)).map((n) => `Dept: ${n}`),
       ...(await names('project', f.projectIds)).map((n) => `Project: ${n}`),
       ...(f.employeeIds?.length ? [`${f.employeeIds.length} employee(s)`] : []),
+      ...(f.tags?.length ? [`Tags: ${f.tags.join(', ')}`] : []),
       ...(f.statuses?.length ? [`Status: ${f.statuses.join(', ')}`] : []),
       ...(f.groupBy && f.groupBy !== 'none' ? [`Grouped by ${f.groupBy}`] : []),
     ];

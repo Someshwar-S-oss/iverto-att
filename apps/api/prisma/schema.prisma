@@ -233,6 +233,9 @@ model Employee {
   probationEndOn     DateTime? @map("probation_end_on") @db.Date
   confirmedOn        DateTime? @map("confirmed_on") @db.Date
   noticePeriodDays   Int?      @map("notice_period_days")
+  /// Free-form labels (lowercase) for filtering in the directory, daily status and reports.
+  tags               String[]  @default([])
+  alertHits          AlertHit[]
 
   site           Site                   @relation(fields: [siteId], references: [id])
   department     Department?            @relation(fields: [departmentId], references: [id])
@@ -1326,4 +1329,24 @@ model ApiAlert {
   @@index([tenantId, createdAt(sort: Desc)])
   @@index([tenantId, type, createdAt])
   @@map("api_alerts")
+}
+
+/// One row per person per day per time-based alert rule (Settings → Attendance alerts): the daily list.
+model AlertHit {
+  id         String   @id @default(cuid())
+  tenantId   String   @map("tenant_id")
+  workDate   DateTime @map("work_date") @db.Date
+  ruleTime   String   @map("rule_time")
+  ruleLabel  String   @map("rule_label")
+  employeeId String   @map("employee_id")
+  siteId     String   @map("site_id")
+  /// Had already punched in today (so the rule's grace applied) vs never in.
+  present    Boolean
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, workDate, ruleTime, employeeId])
+  @@index([tenantId, workDate])
+  @@map("attendance_alert_hits")
 }

@@ -14,6 +14,7 @@ import { DocumentsService } from '../hr/documents';
 import { HrModule } from '../hr/hr.module';
 import { LeaveModule, LeaveService } from '../leave/leave';
 import { LiveGateway } from '../live/live.gateway';
+import { LiveService } from '../live/live.module';
 import { NotificationsService } from '../notifications/notifications';
 import { PolicyService } from '../public-api/policy';
 import { WebhookAdminService } from '../public-api/webhooks';
@@ -31,6 +32,7 @@ export const CRON_QUEUE = 'cron';
  */
 const SCHEDULES: Record<string, number> = {
   'attendance-sweep': 60_000,
+  'attendance-alert-log': 60_000,
   'attendance-finalise': 15 * 60_000,
   'roster-materialise': 60 * 60_000,
   'leave-accrual': 60 * 60_000,
@@ -65,6 +67,7 @@ export class JobsService {
     private readonly webhooks: WebhookAdminService,
     private readonly apiJobs: ApiJobsService,
     private readonly apiAlerts: ApiAlertsService,
+    private readonly liveBoard: LiveService,
   ) {}
 
   /**
@@ -191,6 +194,8 @@ export class JobsService {
     switch (name) {
       case 'attendance-sweep':
         return this.sweep();
+      case 'attendance-alert-log':
+        return this.liveBoard.recordAlerts();
       case 'attendance-finalise':
         return this.finalise();
       case 'roster-materialise':

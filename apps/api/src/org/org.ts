@@ -63,6 +63,12 @@ export const employmentTypesOf = (settings: unknown): Array<{ code: string; labe
     ? (settings as Record<string, any>).employmentTypes
     : DEFAULT_EMPLOYMENT_TYPES;
 
+class AttendanceAlertDto {
+  @IsHm() time: string;
+  @IsString() @MinLength(1) @MaxLength(60) label: string;
+  @Type(() => Number) @IsInt() @Min(0) @Max(240) graceMinutes: number;
+}
+
 class EmploymentTypeDto {
   @Matches(/^[A-Z0-9_]{1,20}$/, { message: 'code must be 1–20 uppercase letters, digits or _' }) code: string;
   @IsString() @MinLength(1) @MaxLength(40) label: string;
@@ -81,6 +87,8 @@ export class OrgSettingsDto {
   @IsOptional() @IsBoolean() remoteRequiresHrApproval?: boolean;
   /** The organisation's employee categories (Permanent, Temporary, …); leave types entitle per category. */
   @IsOptional() @IsArray() @ArrayMinSize(1) @ArrayMaxSize(20) @ValidateNested({ each: true }) @Type(() => EmploymentTypeDto) employmentTypes?: EmploymentTypeDto[];
+  /** Time-based alerts, e.g. lunch ends 12:40 (Live board → Alerts). */
+  @IsOptional() @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => AttendanceAlertDto) attendanceAlerts?: AttendanceAlertDto[];
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(3650) punchPhotoRetentionDays?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(3650) reportRetentionDays?: number;
   @IsOptional() @ValidateNested() @Type(() => BrandingDto) branding?: BrandingDto;

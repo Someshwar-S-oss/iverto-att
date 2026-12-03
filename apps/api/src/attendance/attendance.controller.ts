@@ -10,6 +10,7 @@ import { AppError } from '../common/errors';
 import { BATCH_TIMEOUT_MS, PrismaService } from '../common/prisma.service';
 import { dbDate, diffDays, eachDay, monthRange, ymdOf } from '../common/time';
 import { IsMonth, IsYmd } from '../common/validators';
+import { tagsWhere, toTags } from '../employees/tags';
 import { lateDeductionDays } from './engine/compute-day';
 import { presentDay, presentPunch, statusCode } from './present';
 import { RecomputeQueue } from './recompute.service';
@@ -23,6 +24,8 @@ export class EmployeeFilter {
   @IsOptional() @IsString() departmentId?: string;
   @IsOptional() @IsString() projectId?: string;
   @IsOptional() @IsString() employeeId?: string;
+  /** Has ALL of these tags (comma-separated). */
+  @IsOptional() @toTags @IsArray() @IsString({ each: true }) tags?: string[];
 }
 
 export class DaysQuery extends EmployeeFilter {
@@ -63,6 +66,7 @@ export async function scopedEmployees(
       f.siteId ? { siteId: f.siteId } : {},
       f.departmentId ? { departmentId: f.departmentId } : {},
       f.employeeId ? { id: f.employeeId } : {},
+      tagsWhere(f.tags),
       f.projectId
         ? {
             projects: {

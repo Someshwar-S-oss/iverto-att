@@ -2,7 +2,7 @@ import { Body, Controller, Get, Injectable, Logger, Module, Param, Patch, Post, 
 import { ApiTags } from '@nestjs/swagger';
 import { Employee, Prisma } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
-import { Allow, IsBase64, IsBoolean, IsEmail, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { Allow, ArrayMaxSize, IsArray, IsBase64, IsBoolean, IsEmail, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { RecomputeQueue } from '../attendance/recompute.service';
 import { AuditableActionService } from '../audit/audit.service';
 import { actorOf, AuditActor, AuthUser, CurrentUser, isHrOrAdmin, Roles } from '../auth/auth.types';
@@ -20,6 +20,7 @@ import { TerminalsModule } from '../terminals/terminals.module';
 import { UsersModule } from '../users/users.controller';
 import { UsersService } from '../users/users.service';
 import { coerceField, DATE_KEYS, DIRECTORY_KEYS, FIELD, isRealYmd, MOBILE_PUNCH, SENSITIVE_KEYS } from './fields';
+import { normTags, tagsWhere, toTags } from './tags';
 import { buildTemplate, ImportMode, importColumns, parseImportRows, readWorkbook } from './import';
 import { featuresOf, RequireFeature } from '../common/features';
 
@@ -49,6 +50,7 @@ export class EmployeeDto extends DirectoryDto {
   @IsOptional() @Matches(EMPLOYMENT_TYPE) employmentType?: string;
   @IsYmd() joinedOn: string;
   @IsOptional() @IsIn(MOBILE_PUNCH) mobilePunch?: (typeof MOBILE_PUNCH)[number];
+  @IsOptional() @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) @MaxLength(30, { each: true }) tags?: string[];
   /** HR confirms the employee consented to face enrolment (§17). */
   @IsOptional() @IsBoolean() biometricConsent?: boolean;
   /** Schedule to start with; defaults to the tenant's default shift. */
@@ -68,6 +70,7 @@ export class UpdateEmployeeDto extends DirectoryDto {
   @IsOptional() @IsYmd() joinedOn?: string;
   @IsOptional() @IsYmd() exitOn?: string | null;
   @IsOptional() @IsIn(MOBILE_PUNCH) mobilePunch?: (typeof MOBILE_PUNCH)[number];
+  @IsOptional() @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) @MaxLength(30, { each: true }) tags?: string[];
   @IsOptional() @IsBoolean() biometricConsent?: boolean;
 }
 
@@ -77,6 +80,8 @@ export class EmployeeQuery {
   @IsOptional() @IsString() projectId?: string;
   @IsOptional() @IsString() managerId?: string;
   @IsOptional() @IsIn(['ACTIVE', 'EXITED']) status?: string;
+  /** Has ALL of these tags (comma-separated). */
+  @IsOptional() @toTags @IsArray() @IsString({ each: true }) tags?: string[];
   /** true = interns only, false = everyone but interns. */
   @IsOptional() @Transform(({ value }) => value === true || value === 'true') @IsBoolean() intern?: boolean;
   /** Name, code or email contains. */
@@ -221,6 +226,7 @@ export class EmployeesService {
           data: {
             ...(data as any),
             ...directory,
+            ...(dto.tags ? { tags: normTags(dto.tags) } : {}),
             employmentType: data.employmentType ?? employmentTypesOf(tenant.settings)[0].code,
             email: data.email?.toLowerCase() ?? null,
             tenantId: user.tenantId,
@@ -271,6 +277,7 @@ export class EmployeesService {
         q.departmentId ? { departmentId: q.departmentId } : {},
         q.managerId ? { managerId: q.managerId } : {},
         q.projectId ? { projects: { some: { projectId: q.projectId } } } : {},
+        tagsWhere(q.tags),
         { status: q.status ?? 'ACTIVE' },
         q.intern === undefined ? {} : q.intern ? { employmentType: 'INTERN' } : { employmentType: { not: 'INTERN' } },
         q.q
@@ -295,6 +302,13 @@ export class EmployeesService {
       tx.employee.count({ where }),
     ]));
     return { items: items.map((e) => this.present(e, user)), total, page, size };
+  }
+
+  async tagCounts(user: AuthUser) {
+    const rows = await this.prisma.employee.findMany({ where: { AND: [await this.scope.employeeWhere(user), { status: 'ACTIVE' }] }, select: { tags: true } });
+    const n = new Map<string, number>();
+    for (const r of rows) for (const t of r.tags) n.set(t, (n.get(t) ?? 0) + 1);
+    return [...n].map(([tag, count]) => ({ tag, count })).sort((a, b) => a.tag.localeCompare(b.tag));
   }
 
   async get(user: AuthUser, id: string) {
@@ -341,6 +355,7 @@ export class EmployeesService {
           data: {
             ...(rest as any),
             ...directory,
+            ...(dto.tags ? { tags: normTags(dto.tags) } : {}),
             ...(rest.email !== undefined ? { email: rest.email?.toLowerCase() ?? null } : {}),
             ...(joinedOn ? { joinedOn: dbDate(joinedOn) } : {}),
             ...(exitOn !== undefined ? { exitOn: exitOn ? dbDate(exitOn) : null } : {}),
@@ -639,6 +654,12 @@ export class EmployeesController {
   @Roles('ADMIN', 'HR')
   read(@Body() dto: ReadWorkbookDto) {
     return this.employees.readWorkbook(dto);
+  }
+
+  /** Tags in use within the caller's scope, with head-counts (for filter pickers). */
+  @Get('tags')
+  tags(@CurrentUser() user: AuthUser) {
+    return this.employees.tagCounts(user);
   }
 
   @Get('org-chart')

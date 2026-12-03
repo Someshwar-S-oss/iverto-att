@@ -373,7 +373,7 @@ export function customDefinition(t: TemplateLike): ReportDefinition {
     description: t.description || `Custom report on ${src?.label.toLowerCase() ?? spec.source}`,
     formats: ['pdf', 'csv'],
     paper: { format: 'A4', landscape: spec.landscape ?? spec.columns.length > 7 },
-    filters: ['dateFrom', 'dateTo', 'period', 'siteIds', 'departmentIds', 'projectIds', 'employeeIds'],
+    filters: ['dateFrom', 'dateTo', 'period', 'siteIds', 'departmentIds', 'projectIds', 'employeeIds', 'tags'],
     maxDays: src?.maxDays ?? 31,
     custom: true,
     run: async (ctx) => {

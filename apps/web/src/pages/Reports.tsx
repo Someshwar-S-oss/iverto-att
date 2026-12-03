@@ -1,7 +1,7 @@
 import { Badge, Button, Card, Switch, confirmAction, DataTable, DateInput, EmptyState, IconButton, PageHeader, Pagination, PillTabs, Select, TextField } from '@iverto-org/core-ui';
 import { Download, FileSpreadsheet, FileText, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { EmployeePicker, FormModal, Panel, Pick, SitePicker, useForm } from '../components/ui';
+import { EmployeePicker, FormModal, Panel, Pick, SitePicker, TagFilter, useForm } from '../components/ui';
 import { del, downloadExport, patch, post, useAction, useApi, useDepartments, useUsers, type Page } from '../lib/api';
 import { isHr, isManager, useMe } from '../lib/auth';
 import { browserTimezone, describeCron, fromCron, timezoneOptions, toCron, type Repeat } from '../lib/cron';
@@ -41,7 +41,7 @@ function ExportPanel({ onQueued }: { onQueued: () => void }) {
   const { data: types } = useApi<ReportType[]>('/reports/types', undefined, { staleTime: Infinity });
   const departments = useDepartments().data ?? [];
   const [type, setType] = useState('');
-  const [f, set] = useForm({ dateFrom: today().slice(0, 8) + '01', dateTo: today(), siteId: '', departmentId: '', employeeId: '', groupBy: 'none' });
+  const [f, set] = useForm<Record<string, any>>({ dateFrom: today().slice(0, 8) + '01', dateTo: today(), siteId: '', departmentId: '', employeeId: '', groupBy: 'none', tags: [] });
   const def = types?.find((t) => t.type === (type || types[0]?.type));
   const has = (k: string) => def?.filters.includes(k);
 
@@ -51,7 +51,7 @@ function ExportPanel({ onQueued }: { onQueued: () => void }) {
     filters: {
       // One-day reports (daily summary) take a single date: the "To" field.
       dateFrom: def!.maxDays === 1 ? f.dateTo : f.dateFrom, dateTo: f.dateTo,
-      ...(f.siteId && { siteIds: [f.siteId] }), ...(f.departmentId && { departmentIds: [f.departmentId] }), ...(f.employeeId && { employeeIds: [f.employeeId] }),
+      ...(f.siteId && { siteIds: [f.siteId] }), ...(f.departmentId && { departmentIds: [f.departmentId] }), ...(f.employeeId && { employeeIds: [f.employeeId] }), ...(f.tags.length && { tags: f.tags }),
       ...(has('groupBy') && { groupBy: f.groupBy }),
     },
   }), {
@@ -89,6 +89,7 @@ function ExportPanel({ onQueued }: { onQueued: () => void }) {
           )}
           {isManager(me) && has('siteIds') && <SitePicker placeholder="All locations" value={f.siteId} onChange={set('siteId')} />}
           {isManager(me) && has('departmentIds') && <Pick label="Department" placeholder="All departments" options={departments.map((d) => ({ value: d.id, label: d.name }))} value={f.departmentId} onChange={set('departmentId')} />}
+          {isManager(me) && has('tags') && <div className="space-y-1.5"><p className="text-sm font-medium text-fg">Tags</p><TagFilter value={f.tags} onChange={set('tags')} /></div>}
           {isManager(me) && has('employeeIds') && <EmployeePicker label="Employee (optional)" value={f.employeeId} onChange={set('employeeId')} />}
           {has('groupBy') && <Pick label="Group" required options={GROUPS} value={f.groupBy} onChange={set('groupBy')} />}
           <div className="flex gap-2.5">

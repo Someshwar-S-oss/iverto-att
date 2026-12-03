@@ -8,7 +8,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { DayDrawer } from '../components/DayDrawer';
 import { AssetsTab, ChecklistTab, directoryKeys, DocumentsTab, ProfileSections, SalaryTab, useDirectoryFieldSpecs } from '../components/EmployeeHr';
 import { ImportEmployees } from '../components/ImportEmployees';
-import { clean, DepartmentSelect, EmployeePicker, Fields, FormModal, Panel, Pick, SiteSelect, useForm, type FieldSpec } from '../components/ui';
+import { clean, DepartmentSelect, EmployeePicker, Fields, FormModal, Panel, Pick, SiteSelect, TagFilter, useForm, type FieldSpec } from '../components/ui';
 import { patch, post, REFERENCE, useAction, useApi, useFeatures, useDepartments, useEmploymentTypes, useImportColumns, useShifts, useSites, type Page } from '../lib/api';
 import { isHr, useMe } from '../lib/auth';
 import { addDays, hm, REQUEST_STATUS, ROLE_LABEL, ROLES, StatusBadge, today, WEEKDAYS } from '../lib/format';
@@ -18,7 +18,7 @@ import { Balances } from './Leave';
 interface Employee {
   id: string; employeeCode: string; fullName: string; siteId: string; departmentId: string | null; managerId: string | null;
   email: string | null; phone: string | null; designation: string | null; employmentType: string; joinedOn: string; exitOn: string | null;
-  mobilePunch: string; status: string; biometricConsentAt: string | null;
+  mobilePunch: string; status: string; biometricConsentAt: string | null; tags: string[];
   site?: { id: string; name: string }; department?: { id: string; name: string } | null; manager?: { id: string; fullName: string } | null;
 }
 
@@ -36,6 +36,7 @@ function useEmployeeFields(creating: boolean): FieldSpec[] {
     { key: 'email', label: 'Email', type: 'email', hint: 'Needed only if they will sign in to the app' },
     { key: 'phone', label: 'Phone' },
     { key: 'employmentType', label: 'Employment type', type: 'select', hint: 'Leave types entitle per category (Settings → Organisation)', options: categories.map((c) => ({ value: c.code, label: c.label })) },
+    { key: 'tags', label: 'Tags', hint: 'Comma-separated, e.g. night-shift, contractor. Filter by them in Employees, Daily status, Live board and Reports.' },
     { key: 'joinedOn', label: 'Joined on', type: 'date', required: true },
     { key: 'mobilePunch', label: 'Mobile punching', type: 'select', options: [{ value: 'NEVER', label: 'Never' }, { value: 'REMOTE_DAYS', label: 'On approved remote days' }, { value: 'ALWAYS', label: 'Always (field staff)' }, { value: 'FULL_REMOTE', label: 'Fully remote (every working day counts as remote)' }] },
     ...(creating ? [{ key: 'shiftId', label: 'Starting shift', type: 'select' as const, placeholder: 'Tenant default shift', options: shifts.filter((s) => s.active).map((s) => ({ value: s.id, label: `${s.name} (${s.startTime}–${s.endTime})` })) }] : []),
@@ -43,18 +44,19 @@ function useEmployeeFields(creating: boolean): FieldSpec[] {
   ];
 }
 
-const BLANK = { fullName: '', employeeCode: '', siteId: '', departmentId: '', managerId: '', designation: '', email: '', phone: '', employmentType: '', joinedOn: today(), mobilePunch: 'NEVER', shiftId: '', biometricConsent: false };
+const BLANK = { fullName: '', employeeCode: '', siteId: '', departmentId: '', managerId: '', designation: '', email: '', phone: '', employmentType: '', joinedOn: today(), mobilePunch: 'NEVER', shiftId: '', biometricConsent: false, tags: '' };
 
 function EmployeeForm({ employee, onClose }: { employee?: Employee; onClose: () => void }) {
   const navigate = useNavigate();
   const fields = useEmployeeFields(!employee);
   const sections = useDirectoryFieldSpecs();
   const dirKeys = directoryKeys(useImportColumns().data ?? []);
-  const [f, , setF] = useForm<Record<string, any>>(employee ? { ...BLANK, ...employee, biometricConsent: Boolean(employee.biometricConsentAt), departmentId: employee.departmentId ?? '', managerId: employee.managerId ?? '' } : BLANK);
+  const [f, , setF] = useForm<Record<string, any>>(employee ? { ...BLANK, ...employee, biometricConsent: Boolean(employee.biometricConsentAt), tags: (employee.tags ?? []).join(', '), departmentId: employee.departmentId ?? '', managerId: employee.managerId ?? '' } : BLANK);
   const set = (k: string) => (v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const save = useAction(
     () => {
       const body = clean(Object.fromEntries(Object.keys(BLANK).filter((k) => !employee || k !== 'shiftId').map((k) => [k, f[k]])));
+      body.tags = String(f.tags ?? '').split(',').map((t) => t.trim()).filter(Boolean);
       // Directory fields: only the ones changed here are sent, so a save never overwrites a newer
       // value (profile approval, import, API) with what the form loaded. An emptied field clears it.
       for (const k of dirKeys) {
@@ -90,6 +92,7 @@ export function Employees() {
   const [departmentId, setDept] = useState('');
   const [status, setStatus] = useState('ACTIVE');
   const [kind, setKind] = useState('ALL');
+  const [tags, setTags] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const internsEnabled = Boolean(useApi<{ settings: Record<string, any> }>('/org', undefined, REFERENCE).data?.settings.internsEnabled);
   const [modal, setModal] = useState<'add' | 'import' | null>(null);
@@ -101,7 +104,7 @@ export function Employees() {
   }, [params]); // eslint-disable-line react-hooks/exhaustive-deps
   const size = 50;
   const intern = internsEnabled && kind !== 'ALL' ? kind === 'INTERN' : undefined;
-  const { data, isLoading } = useApi<Page<Employee>>('/employees', { q, siteId, departmentId, status, intern, page, size });
+  const { data, isLoading } = useApi<Page<Employee>>('/employees', { q, siteId, departmentId, status, intern, tags: tags.join(',') || undefined, page, size });
 
   return (
     <div className="space-y-6">
@@ -116,6 +119,7 @@ export function Employees() {
             <SearchInput value={q} onChange={(v) => { setQ(v); setPage(1); }} placeholder="Name, code or email" />
             <SiteSelect value={siteId} onChange={(v) => { setSite(v); setPage(1); }} />
             <DepartmentSelect value={departmentId} onChange={(v) => { setDept(v); setPage(1); }} />
+            <TagFilter value={tags} onChange={(t) => { setTags(t); setPage(1); }} />
             <PillTabs label="Status" value={status} onChange={(v) => { setStatus(v); setPage(1); }} tabs={[{ value: 'ACTIVE', label: 'Active' }, { value: 'EXITED', label: 'Exited' }]} />
             {internsEnabled && <PillTabs label="People" value={kind} onChange={(v) => { setKind(v); setPage(1); }} tabs={[{ value: 'ALL', label: 'Everyone' }, { value: 'STAFF', label: 'Employees' }, { value: 'INTERN', label: 'Interns' }]} />}
           </div>
@@ -126,6 +130,7 @@ export function Employees() {
           columns={[
             { key: 'name', header: 'Employee', render: (r) => <div><div className="font-semibold text-fg">{r.fullName}</div><div className="font-mono text-xs text-fg-subtle">{r.employeeCode}</div></div> },
             { key: 'designation', header: 'Role', render: (r) => <span className="flex items-center gap-1.5">{r.designation ?? '—'}{internsEnabled && r.employmentType === 'INTERN' && <Badge tone="info">Intern</Badge>}</span> },
+            { key: 'tags', header: 'Tags', render: (r) => (r.tags?.length ? <span className="flex flex-wrap gap-1">{r.tags.map((t) => <Badge key={t} tone="neutral">{t}</Badge>)}</span> : '—') },
             { key: 'dept', header: 'Department', render: (r) => r.department?.name ?? '—' },
             { key: 'site', header: 'Site', render: (r) => r.site?.name ?? '—' },
             { key: 'manager', header: 'Manager', render: (r) => r.manager?.fullName ?? '—' },

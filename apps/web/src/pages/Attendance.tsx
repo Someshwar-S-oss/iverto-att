@@ -4,7 +4,7 @@ import {
 import { Plus } from 'lucide-react';
 import { useState } from 'react';
 import { CorrectionModal, DayDrawer, FieldVisitProof, type FieldVisit } from '../components/DayDrawer';
-import { Decide, DepartmentSelect, EmployeePicker, FormModal, Panel, Pick, SiteSelect, useForm } from '../components/ui';
+import { Decide, DepartmentSelect, EmployeePicker, FormModal, Panel, Pick, SiteSelect, TagFilter, useForm } from '../components/ui';
 import { post, useAction, useApi, useCursor, type Page } from '../lib/api';
 import { isHr, isManager, useMe } from '../lib/auth';
 import { DAY_STATUS, hm, LIVE_STATE, REQUEST_STATUS, StatusBadge, today, toOptions } from '../lib/format';
@@ -18,13 +18,14 @@ export function Daily() {
   const [siteId, setSite] = useState('');
   const [departmentId, setDept] = useState('');
   const [status, setStatus] = useState('');
+  const [tags, setTags] = useState<string[]>([]);
   const [isLate, setLate] = useState(false);
   const [missedPunch, setMissed] = useState(false);
   const [page, setPage] = useState(1);
   const [dayId, setDayId] = useState<string | null>(null);
   const size = 50;
   const { data, isLoading } = useApi<Page<Day>>('/attendance/days', {
-    date, siteId, departmentId, status, isLate: isLate || undefined, missedPunch: missedPunch || undefined, page, size,
+    date, siteId, departmentId, status, tags: tags.join(',') || undefined, isLate: isLate || undefined, missedPunch: missedPunch || undefined, page, size,
   });
   const reset = <T,>(fn: (v: T) => void) => (v: T) => { fn(v); setPage(1); };
 
@@ -37,6 +38,7 @@ export function Daily() {
             {isManager(me) && <SiteSelect value={siteId} onChange={reset(setSite)} />}
             {isManager(me) && <DepartmentSelect value={departmentId} onChange={reset(setDept)} />}
             <Select hideLabel label="Status" placeholder="Any status" containerClassName="w-full sm:w-44" options={toOptions(DAY_STATUS)} value={status} onChange={(e) => reset(setStatus)(e.target.value)} />
+            {isManager(me) && <TagFilter value={tags} onChange={reset(setTags)} />}
             <Switch label="Late" checked={isLate} onChange={reset(setLate)} />
             <Switch label="Missed punch" checked={missedPunch} onChange={reset(setMissed)} />
           </div>

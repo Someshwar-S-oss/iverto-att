@@ -1,19 +1,39 @@
 import { Controller, Get, Global, Injectable, Module, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Prisma } from '@prisma/client';
-import { IsOptional, IsString } from 'class-validator';
+import { IsArray, IsOptional, IsString } from 'class-validator';
+import { IsYmd } from '../common/validators';
 import { presentDay, presentPunch } from '../attendance/present';
 import { AuthUser, CurrentUser, Roles } from '../auth/auth.types';
 import { ScopeService } from '../auth/scope.service';
 import { PrismaService } from '../common/prisma.service';
-import { dbDate, localYmd } from '../common/time';
+import { addDays, dbDate, diffDays, localYmd, ymdOf, zonedInstant } from '../common/time';
+import { AppError } from '../common/errors';
+import { tagsWhere, toTags } from '../employees/tags';
 import { LiveGateway } from './live.gateway';
 
 export class BoardQuery {
   @IsOptional() @IsString() siteId?: string;
   @IsOptional() @IsString() departmentId?: string;
   @IsOptional() @IsString() projectId?: string;
+  @IsOptional() @toTags @IsArray() @IsString({ each: true }) tags?: string[];
 }
+
+/** Org setting `attendanceAlerts`: at `time` (site-local) list people who are not punched in. */
+export interface AttendanceAlertRule {
+  time: string;
+  label: string;
+  /** Minutes of grace after `time`, for people already present today only. */
+  graceMinutes: number;
+}
+
+/** Not-in states an alert cares about; IN/REMOTE/leave/off days never alert. */
+export class HistoryQuery extends BoardQuery {
+  @IsOptional() @IsYmd() from?: string;
+  @IsOptional() @IsYmd() to?: string;
+}
+
+const ALERTABLE = new Set(['NOT_YET_IN', 'LATE_NOT_IN', 'ABSENT', 'ON_BREAK', 'LEFT']);
 
 const LIVE_STATES = ['OFF', 'ON_LEAVE', 'NOT_YET_IN', 'LATE_NOT_IN', 'IN', 'IN_LATE', 'REMOTE', 'ON_BREAK', 'LEFT', 'ABSENT'];
 
@@ -33,6 +53,7 @@ export class LiveService {
         { status: 'ACTIVE' },
         q.siteId ? { siteId: q.siteId } : {},
         q.departmentId ? { departmentId: q.departmentId } : {},
+        tagsWhere(q.tags),
         q.projectId ? { projects: { some: { projectId: q.projectId, OR: [{ to: null }, { to: { gte: now } }] } } } : {},
       ],
     };
@@ -83,12 +104,99 @@ export class LiveService {
       recentPunches: punches.map((p) => presentPunch(p, tzOf.get(p.siteId) ?? 'UTC')),
     };
   }
+
+  /**
+   * Time-based alerts: for each configured rule that has passed (in each person's site time),
+   * who is still not punched in. Someone already present today (punched earlier, e.g. out for
+   * lunch) gets the rule's grace; someone who never punched in is listed from `time` itself.
+   * ponytail: a half-day leave or a person mid-shift-swap is skipped, not judged.
+   */
+  async alerts(user: AuthUser, q: BoardQuery) {
+    const t = await this.prisma.tenant.findUniqueOrThrow({ where: { id: user.tenantId }, select: { settings: true } });
+    const rules = (((t.settings as any)?.attendanceAlerts ?? []) as AttendanceAlertRule[]);
+    if (!rules.length) return [];
+    const { rows } = await this.board(user, q);
+    const now = Date.now();
+    return rules.map((rule) => {
+      const people = rows.flatMap((r) => {
+        if (r.dayType !== 'WORKING' || r.leavePortion > 0 || !ALERTABLE.has(r.liveState)) return [];
+        if (r.schedEnd && now >= r.schedEnd.getTime()) return []; // shift over: not an alert
+        const present = r.punchCount > 0;
+        const due = zonedInstant(r.workDate, rule.time, r.timezone).getTime() + (present ? rule.graceMinutes * 60_000 : 0);
+        if (now < due) return [];
+        return [{ workDate: r.workDate, employeeId: r.employeeId, fullName: r.employee?.fullName, employeeCode: r.employee?.employeeCode, departmentId: r.employee?.departmentId, siteId: r.siteId, present, lastOut: r.local.lastOut, liveState: r.liveState }];
+      });
+      return { ...rule, people };
+    });
+  }
+
+  /** Cron: keep the day's list. First sighting wins, so a person is logged once per rule per day. */
+  async recordAlerts() {
+    const tenants = await this.prisma.tenant.findMany({ where: { status: 'ACTIVE' }, select: { id: true, settings: true } });
+    let logged = 0;
+    for (const t of tenants) {
+      if (!(t.settings as any)?.attendanceAlerts?.length) continue;
+      // ponytail: system admin view of the whole tenant; one board query per tenant per minute.
+      const admin = { sub: 'system', email: '', tenantId: t.id, role: 'ADMIN', employeeId: null, siteIds: [], isSuperAdmin: false, mustChangePassword: false } as AuthUser;
+      const hits = (await this.alerts(admin, {})).flatMap((a) => a.people.map((p) => ({
+        tenantId: t.id, workDate: dbDate(p.workDate), ruleTime: a.time, ruleLabel: a.label, employeeId: p.employeeId, siteId: p.siteId, present: p.present,
+      })));
+      if (hits.length) logged += (await this.prisma.alertHit.createMany({ data: hits, skipDuplicates: true })).count;
+    }
+    return logged;
+  }
+
+  /** Per day, newest first: who tripped each alert rule and who was late. Default last 7 days. */
+  async history(user: AuthUser, q: HistoryQuery) {
+    const to = q.to ?? localYmd(new Date(), 'UTC');
+    const from = q.from ?? addDays(to, -6);
+    if (diffDays(from, to) > 92) throw new AppError(400, 'RANGE_TOO_LARGE', 'At most 93 days per request');
+    const employee: Prisma.EmployeeWhereInput = {
+      AND: [
+        await this.scope.employeeWhere(user),
+        q.siteId ? { siteId: q.siteId } : {},
+        q.departmentId ? { departmentId: q.departmentId } : {},
+        tagsWhere(q.tags),
+      ],
+    };
+    const workDate = { gte: dbDate(from), lte: dbDate(to) };
+    const [hits, late] = await this.prisma.$transaction((tx) => Promise.all([
+      tx.alertHit.findMany({ where: { tenantId: user.tenantId, workDate, employee }, include: { employee: { select: { fullName: true, employeeCode: true } } }, orderBy: [{ workDate: 'desc' }, { ruleTime: 'asc' }, { createdAt: 'asc' }] }),
+      tx.attendanceDay.findMany({ where: { tenantId: user.tenantId, workDate, isLate: true, employee }, select: { workDate: true, lateMinutes: true, employeeId: true, employee: { select: { fullName: true, employeeCode: true } } }, orderBy: [{ workDate: 'desc' }, { lateMinutes: 'desc' }] }),
+    ]));
+    const days = new Map<string, { date: string; alerts: Map<string, { time: string; label: string; people: unknown[] }>; late: unknown[] }>();
+    const day = (d: Date) => {
+      const k = ymdOf(d);
+      if (!days.has(k)) days.set(k, { date: k, alerts: new Map(), late: [] });
+      return days.get(k)!;
+    };
+    for (const h of hits) {
+      const d = day(h.workDate);
+      const key = `${h.ruleTime}|${h.ruleLabel}`;
+      if (!d.alerts.has(key)) d.alerts.set(key, { time: h.ruleTime, label: h.ruleLabel, people: [] });
+      d.alerts.get(key)!.people.push({ employeeId: h.employeeId, fullName: h.employee.fullName, employeeCode: h.employee.employeeCode, present: h.present, loggedAt: h.createdAt });
+    }
+    for (const l of late) day(l.workDate).late.push({ employeeId: l.employeeId, fullName: l.employee.fullName, employeeCode: l.employee.employeeCode, lateMinutes: l.lateMinutes });
+    return [...days.values()].sort((a, b) => b.date.localeCompare(a.date)).map((d) => ({ ...d, alerts: [...d.alerts.values()] }));
+  }
 }
 
 @ApiTags('live')
 @Controller('live')
 export class LiveController {
   constructor(private readonly live: LiveService) {}
+
+  @Get('alerts')
+  @Roles('ADMIN', 'HR', 'MANAGER')
+  alerts(@CurrentUser() user: AuthUser, @Query() q: BoardQuery) {
+    return this.live.alerts(user, q);
+  }
+
+  @Get('alerts/history')
+  @Roles('ADMIN', 'HR', 'MANAGER')
+  history(@CurrentUser() user: AuthUser, @Query() q: HistoryQuery) {
+    return this.live.history(user, q);
+  }
 
   @Get('board')
   @Roles('ADMIN', 'HR', 'MANAGER')

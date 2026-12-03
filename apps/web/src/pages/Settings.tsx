@@ -77,6 +77,13 @@ const parseCategories = (text: string) =>
     return { code: a.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 20), label: b };
   });
 
+/** "12:40 = Lunch ends = 10" per line (time = label = grace minutes, grace optional). */
+const parseAlerts = (text: string) =>
+  text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+    const [time, label, grace] = l.split('=').map((x) => x.trim());
+    return { time, label: label || time, graceMinutes: Number(grace) || 0 };
+  });
+
 const LETTERHEAD_KEYS = ['legalName', 'address', 'phone', 'email', 'website', 'registration'] as const;
 
 /** What the top of a payslip or letter will look like (the same component the letter editor previews with). */
@@ -99,6 +106,7 @@ function OrgForm({ org }: { org: Org }) {
   const s = org.settings ?? {};
   const [f, , setF] = useForm<Record<string, any>>({
     name: org.name, dayBoundary: s.dayBoundary ?? '04:00', defaultWeeklyOffs: s.defaultWeeklyOffs ?? [0], storePunchPhotos: Boolean(s.storePunchPhotos), leaveCountsAgainstAttendance: Boolean(s.leaveCountsAgainstAttendance), internsEnabled: Boolean(s.internsEnabled), remoteRequiresHrApproval: Boolean(s.remoteRequiresHrApproval),
+    attendanceAlerts: ((s.attendanceAlerts ?? []) as { time: string; label: string; graceMinutes: number }[]).map((a) => `${a.time} = ${a.label} = ${a.graceMinutes}`).join('\n'),
     punchPhotoRetentionDays: s.punchPhotoRetentionDays ?? 90, reportRetentionDays: s.reportRetentionDays ?? 90,
     employmentTypes: ((s.employmentTypes?.length ? s.employmentTypes : DEFAULT_EMPLOYMENT_TYPES) as { code: string; label: string }[]).map((t) => `${t.code} = ${t.label}`).join('\n'),
     displayName: s.branding?.displayName ?? '', logoUrl: s.branding?.logoUrl ?? '', primaryColor: s.branding?.primaryColor ?? null,
@@ -106,10 +114,11 @@ function OrgForm({ org }: { org: Org }) {
   });
   const set = (k: string) => (v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const save = useAction(() => {
-    const { displayName, logoUrl, primaryColor, employmentTypes, legalName, address, phone, email, website, registration, ...rest } = f;
+    const { displayName, logoUrl, primaryColor, employmentTypes, attendanceAlerts, legalName, address, phone, email, website, registration, ...rest } = f;
     return patch('/org', {
       ...rest,
       employmentTypes: parseCategories(employmentTypes),
+      attendanceAlerts: parseAlerts(attendanceAlerts),
       branding: clean({ displayName, logoUrl, primaryColor: primaryColor ?? undefined, legalName, address, phone, email, website, registration }),
     });
   }, { invalidate: ['/org'], success: 'Organisation settings saved' });
@@ -128,6 +137,8 @@ function OrgForm({ org }: { org: Org }) {
           { key: 'remoteRequiresHrApproval', label: 'Remote work: two-level approval', type: 'bool', hint: 'The manager approves, then HR / admin. Off = the manager’s approval is final. Leave sets this per leave type.' },
           { key: 'employmentTypes', label: 'Employee categories', type: 'textarea',
             hint: 'One per line as CODE = Label, e.g. PERMANENT = Permanent. Each leave type can give each category its own entitlement (Leave → Leave types).' },
+          { key: 'attendanceAlerts', label: 'Attendance alerts', type: 'textarea',
+            hint: 'One per line as HH:MM = Label = grace minutes, e.g. 12:40 = Lunch ends = 10. From that time (site time) the Live board lists people not punched in. The grace applies only to people already present today (e.g. out for lunch); anyone who never punched in is listed from the time itself. Leave empty for none.' },
           { key: 'displayName', label: 'Display name', hint: 'Shown beside the logo in the web and mobile apps, and in report headers' },
           { key: 'logoUrl', label: 'Logo URL (https)', hint: 'Replaces the Iverto logo in the web app, mobile app and reports. Square images look best.' },
           { key: 'primaryColor', label: 'Report accent colour', type: 'color' },

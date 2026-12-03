@@ -3,7 +3,7 @@ import {
 } from '@iverto-org/core-ui';
 import { Check, Clock, Minus, X } from 'lucide-react';
 import { useId, useState, type MouseEvent, type ReactNode } from 'react';
-import { post, useAction, useDepartments, useEmployeeOptions, useSites } from '../lib/api';
+import { post, REFERENCE, useAction, useApi, useDepartments, useEmployeeOptions, useSites } from '../lib/api';
 import { WEEKDAYS } from '../lib/format';
 
 /** Tables sit in `<Card padding="none">` (core-ui page recipe). */
@@ -27,6 +27,25 @@ export function DepartmentSelect({ value, onChange }: { value: string; onChange:
   return (
     <Select hideLabel label="Department" placeholder="All departments" containerClassName="w-full sm:w-56" value={value} onChange={(e) => onChange(e.target.value)}
       options={(data ?? []).map((d) => ({ value: d.id, label: d.name }))} />
+  );
+}
+
+/** Toggle chips of the employee tags in use; picking several narrows to people with ALL of them. */
+export function TagFilter({ value, onChange }: { value: string[]; onChange: (tags: string[]) => void }) {
+  const { data } = useApi<{ tag: string; count: number }[]>('/employees/tags', undefined, REFERENCE);
+  if (!data?.length) return null;
+  return (
+    <div role="group" aria-label="Tags" className="flex flex-wrap items-center gap-1.5">
+      {data.map(({ tag, count }) => {
+        const on = value.includes(tag);
+        return (
+          <button key={tag} type="button" aria-pressed={on} onClick={() => onChange(on ? value.filter((t) => t !== tag) : [...value, tag])}
+            className={`rounded-full border px-2.5 py-1 text-xs font-medium ${on ? 'border-brand bg-brand text-white' : 'border-line-soft text-fg-muted hover:text-fg'}`}>
+            {tag} <span className="opacity-70">{count}</span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

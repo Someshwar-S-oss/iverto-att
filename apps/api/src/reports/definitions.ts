@@ -7,6 +7,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { absenceDeductionDays, lateDays, lateDeductionDays } from '../attendance/engine/compute-day';
 import { statusCode } from '../attendance/present';
 import { dbDate, eachDay, formatLocal, leaveYearOf, ymdOf } from '../common/time';
+import { tagsWhere } from '../employees/tags';
 import { payableDays } from '../payroll/engine';
 
 export interface ReportFilters {
@@ -18,6 +19,8 @@ export interface ReportFilters {
   departmentIds?: string[];
   projectIds?: string[];
   employeeIds?: string[];
+  /** Has ALL of these tags. */
+  tags?: string[];
   statuses?: string[];
   groupBy?: 'none' | 'department' | 'project' | 'site';
 }
@@ -72,7 +75,7 @@ export interface ReportDefinition {
 
 export const hm = (minutes: number) => (minutes ? `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}` : '');
 const pct = (n: number, d: number) => (d ? `${Math.round((n * 1000) / d) / 10}%` : '–');
-const COMMON: Array<keyof ReportFilters> = ['dateFrom', 'dateTo', 'period', 'siteIds', 'departmentIds', 'projectIds', 'employeeIds'];
+const COMMON: Array<keyof ReportFilters> = ['dateFrom', 'dateTo', 'period', 'siteIds', 'departmentIds', 'projectIds', 'employeeIds', 'tags'];
 
 /** Employees matching scope + filters; project = membership overlapping the range (§11.1). */
 export function employeeFilter(ctx: ReportContext): Prisma.EmployeeWhereInput {
@@ -83,6 +86,7 @@ export function employeeFilter(ctx: ReportContext): Prisma.EmployeeWhereInput {
       f.siteIds?.length ? { siteId: { in: f.siteIds } } : {},
       f.departmentIds?.length ? { departmentId: { in: f.departmentIds } } : {},
       f.employeeIds?.length ? { id: { in: f.employeeIds } } : {},
+      tagsWhere(f.tags),
       f.projectIds?.length
         ? {
             projects: {
@@ -395,7 +399,7 @@ export const REPORTS: ReportDefinition[] = [
           AND: [
             { OR: [{ workDate: { gte: dbDate(ctx.from), lte: dbDate(ctx.to) } }, { workDate: null }] },
             // Unattributed punches belong in the audit log unless the filter names people.
-            ctx.filters.employeeIds?.length || ctx.filters.departmentIds?.length || ctx.filters.projectIds?.length
+            ctx.filters.employeeIds?.length || ctx.filters.departmentIds?.length || ctx.filters.projectIds?.length || ctx.filters.tags?.length
               ? { employee: employeeFilter(ctx) }
               : { OR: [{ employee: employeeFilter(ctx) }, { employeeId: null }] },
           ],
